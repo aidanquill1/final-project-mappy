@@ -917,12 +917,12 @@ add_website_css("button, input[type=submit]",
                 f"border: {BORDER}; border-radius: 20px; color: black;")
 set_website_title("MAPPY")
 set_site_information(
-    author="YOUR NAME",
+    author="Aidan Quill",
     description="MAPPY is a flag quiz that teaches the countries of the "
                 "world by region.",
     sources=["https://huggingface.co/datasets/Aniket96/country-flags-dataset"],
-    planning=["planning_document.pdf"],
-    links=["https://github.com/YOUR-USERNAME/YOUR-REPO"],
+    planning=["Copy of CS1 Final Project 1_ Design.docx"],
+    links=["https://github.com/aidanquill1/final-project-mappy"],
 )
 # Debug info is left ON while testing so any error message is visible.
 # Put hide_debug_information() back before you submit.
