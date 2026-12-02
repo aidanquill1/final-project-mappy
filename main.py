@@ -21,6 +21,14 @@ try:
 except ImportError:  # unit tests are optional at runtime
     assert_equal = None
 
+set_website_title("MAPPY")
+set_site_information(
+    author="Aidan Quill",
+    description="MAPPY is a flag quiz that teaches the countries of the "
+                "world by region.",
+    sources=["https://huggingface.co/datasets/Aniket96/country-flags-dataset"], ["MAPPY game LLM chat.docx"]
+    planning=["Copy of CS1 Final Project 1_ Design.docx"],
+    links=["https://github.com/aidanquill1/final-project-mappy"],
 # ---------------------------------------------------------------- constants
 # The flag images live in the MAPS folder next to MAPPY.py (Vietnam.png, ...).
 MAPS_FOLDER = "."
@@ -915,14 +923,7 @@ add_website_css("body", f"background-color: {PAGE_COLOR};")
 add_website_css("img", f"border: {BORDER};")
 add_website_css("button, input[type=submit]",
                 f"border: {BORDER}; border-radius: 20px; color: black;")
-set_website_title("MAPPY")
-set_site_information(
-    author="Aidan Quill",
-    description="MAPPY is a flag quiz that teaches the countries of the "
-                "world by region.",
-    sources=["https://huggingface.co/datasets/Aniket96/country-flags-dataset"],
-    planning=["Copy of CS1 Final Project 1_ Design.docx"],
-    links=["https://github.com/aidanquill1/final-project-mappy"],
+
 )
 # Debug info is left ON while testing so any error message is visible.
 # Put hide_debug_information() back before you submit.
