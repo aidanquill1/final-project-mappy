@@ -65,6 +65,8 @@ SAVE_FILE = "mappy_save.json"
 #     below still do all of the real work.
 #  2. Confetti. When a page contains the hidden "mappy-confetti" marker
 #     (only added for a perfect score) it shoots confetti across the screen.
+#  3. Flags that are still downloading stay invisible until they arrive,
+#     instead of showing up as an empty black border.
 KEYBOARD_AND_CONFETTI_SCRIPT = """
 (function () {
   var KEY_ROUTES = {"1": "choose_0", "2": "choose_1", "3": "choose_2",
@@ -160,10 +162,39 @@ KEYBOARD_AND_CONFETTI_SCRIPT = """
     }
   }
 
+  // A flag that is still downloading has no width yet, so only its border
+  // would show (a thin black line). Keep it invisible until it has loaded.
+  function showWhenLoaded(img) {
+    img.style.visibility = "";
+    img.removeAttribute("data-mappy-wait");
+  }
+
+  function hideLoadingImages() {
+    var images = document.querySelectorAll("img");
+    for (var i = 0; i < images.length; i++) {
+      var img = images[i];
+      if (img.complete || img.getAttribute("data-mappy-wait") === img.src) {
+        continue;
+      }
+      img.setAttribute("data-mappy-wait", img.src);
+      img.style.visibility = "hidden";
+      img.addEventListener("load", showWhenLoaded.bind(null, img),
+                           {once: true});
+      img.addEventListener("error", showWhenLoaded.bind(null, img),
+                           {once: true});
+    }
+  }
+
+  function onPageChange() {
+    hideLoadingImages();
+    checkForConfetti();
+  }
+
   // Drafter swaps pages in without reloading, so keep watching for changes.
-  new MutationObserver(checkForConfetti).observe(document.documentElement,
-      {childList: true, subtree: true});
-  checkForConfetti();
+  new MutationObserver(onPageChange).observe(document.documentElement,
+      {childList: true, subtree: true, attributes: true,
+       attributeFilter: ["src"]});
+  onPageChange();
 })();
 """
 add_website_js(KEYBOARD_AND_CONFETTI_SCRIPT)
@@ -507,6 +538,17 @@ def flag_image(image: str, height: int) -> Image:
     return Image(flag_source(image), style_height=f"{height}px",
                  style_width="auto", style_max_width="100%",
                  style_object_fit="contain")
+
+
+def preload_flag(image: str) -> Image:
+    """Return an invisible copy of a flag so the browser downloads it early.
+    Used for the NEXT question's flag, so it shows up right away when you
+    move on (this matters on the deployed website, where every flag has to
+    be downloaded)."""
+    return Image(flag_source(image), style_position="absolute",
+                 style_width="1px", style_height="1px", style_opacity="0",
+                 style_border="none", style_pointer_events="none",
+                 alt="")
 
 
 def key_hint(content: object, key: str, fill: bool = False) -> Div:
@@ -872,6 +914,9 @@ def question(state: State) -> Page:
                  style_display="flex", style_justify_content="space-between")
     flag = Div(flag_image(find_country(current.name).image, 200),
                style_text_align="center", style_padding="20px")
+    if not is_last_question(state):
+        upcoming = state.quiz[state.position + 1].name
+        flag = Div(flag, preload_flag(find_country(upcoming).image))
     save_progress(state)
     return Page(state, [panel(top, flag, grid, LineBreak(), bottom)])
 
