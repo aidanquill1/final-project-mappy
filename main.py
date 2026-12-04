@@ -47,9 +47,127 @@ add_website_css("body", f"background-color: {PAGE_COLOR};")
 add_website_css("img", f"border: {BORDER};")
 add_website_css("button, input[type=submit]",
                 f"border: {BORDER}; border-radius: 20px; color: black;")
+# "Pop" animation: the answer you pick grows a tiny bit, then settles back.
+add_website_css("@keyframes mappy-pop { 0% { transform: scale(1); } "
+                "40% { transform: scale(1.08); } "
+                "100% { transform: scale(1); } }")
+POP_ANIMATION = "mappy-pop 0.3s ease-out"
 COUNT_CHOICES = [("All", 0), ("100", 100), ("50", 50), ("10", 10)]
 CHOICE_COUNTS = ["4", "3", "2"]
 SAVE_FILE = "mappy_save.json"
+
+# ADVANCED TECHNIQUE (not covered in class): a small piece of JavaScript is
+# added to the website with add_website_js. It does two things Drafter
+# cannot do by itself:
+#  1. Keyboard shortcuts on the quiz page. Keys 1-4 click the matching answer
+#     button and Enter clicks NEXT / RESULTS. The script simply finds the
+#     button that goes to that route and clicks it, so the Python routes
+#     below still do all of the real work.
+#  2. Confetti. When a page contains the hidden "mappy-confetti" marker
+#     (only added for a perfect score) it shoots confetti across the screen.
+KEYBOARD_AND_CONFETTI_SCRIPT = """
+(function () {
+  var KEY_ROUTES = {"1": "choose_0", "2": "choose_1", "3": "choose_2",
+                    "4": "choose_3", "Enter": "next_question"};
+
+  function findButton(route) {
+    var buttons = document.querySelectorAll("button");
+    for (var i = 0; i < buttons.length; i++) {
+      var b = buttons[i];
+      var nav = b.getAttribute("data-nav") || "";
+      var formaction = b.getAttribute("formaction") || "";
+      if (nav === route || formaction === route ||
+          formaction === "/" + route || formaction.endsWith("/" + route)) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
+      return;
+    }
+    var target = event.target;
+    if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) {
+      return;
+    }
+    var route = KEY_ROUTES[event.key];
+    if (!route) {
+      return;
+    }
+    var button = findButton(route);
+    if (button) {
+      event.preventDefault();
+      button.click();
+    }
+  });
+
+  function launchConfetti() {
+    var canvas = document.createElement("canvas");
+    canvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%;" +
+                           "pointer-events:none;z-index:9999;";
+    document.body.appendChild(canvas);
+    var ctx = canvas.getContext("2d");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    var colors = ["#2e9e4f", "#d64545", "#f2c230", "#3b7dd8", "#e67e22",
+                  "#9b59b6"];
+    var pieces = [];
+    for (var i = 0; i < 220; i++) {
+      var fromLeft = i % 2 === 0;
+      pieces.push({
+        x: fromLeft ? 0 : canvas.width,
+        y: canvas.height * 0.75,
+        vx: (fromLeft ? 1 : -1) * (4 + Math.random() * 10),
+        vy: -(10 + Math.random() * 14),
+        size: 6 + Math.random() * 8,
+        angle: Math.random() * Math.PI,
+        spin: (Math.random() - 0.5) * 0.4,
+        color: colors[i % colors.length]
+      });
+    }
+    var start = performance.now();
+    function frame(now) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      pieces.forEach(function (p) {
+        p.vy += 0.35;
+        p.vx *= 0.99;
+        p.x += p.vx;
+        p.y += p.vy;
+        p.angle += p.spin;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.angle);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+        ctx.restore();
+      });
+      if (now - start < 5000) {
+        requestAnimationFrame(frame);
+      } else {
+        canvas.remove();
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function checkForConfetti() {
+    var marker = document.getElementById("mappy-confetti");
+    if (marker && !marker.getAttribute("data-fired")) {
+      marker.setAttribute("data-fired", "yes");
+      launchConfetti();
+    }
+  }
+
+  // Drafter swaps pages in without reloading, so keep watching for changes.
+  new MutationObserver(checkForConfetti).observe(document.documentElement,
+      {childList: true, subtree: true});
+  checkForConfetti();
+})();
+"""
+add_website_js(KEYBOARD_AND_CONFETTI_SCRIPT)
+
 # Expand icon (64x64 PNG) embedded as base64 so it works once deployed.
 EXPAND_ICON = (
     "url(data:image/png;base64,"
@@ -169,7 +287,7 @@ class State:
     missed: list[Missed]
     regions: list[str]
     flag_count: int  # 0 means "all flags"
-    hard_mode: bool
+    mix_regions: bool  # wrong answers may come from any region
     num_choices: int
     fullscreen: bool  # True while the full screen options page is open
 
@@ -259,7 +377,8 @@ def fill_state(state: State, data: dict) -> None:
     state.answered = data["answered"]
     state.picked = data["picked"]
     state.flag_count = data["flag_count"]
-    state.hard_mode = data["hard_mode"]
+    # Older save files called this setting "hard_mode".
+    state.mix_regions = data.get("mix_regions", data.get("hard_mode", False))
     state.num_choices = data["num_choices"]
     state.fullscreen = data["fullscreen"]
 
@@ -296,9 +415,9 @@ def fix_count(state: State) -> None:
         state.flag_count = 0
 
 
-def apply_extras(state: State, hard_mode: bool, num_choices: str) -> None:
-    """Store the hard mode box and the choices drop-down."""
-    state.hard_mode = hard_mode
+def apply_extras(state: State, mix_regions: bool, num_choices: str) -> None:
+    """Store the mix regions box and the choices drop-down."""
+    state.mix_regions = mix_regions
     state.num_choices = int(num_choices) if num_choices in CHOICE_COUNTS else 4
 
 
@@ -324,7 +443,7 @@ def make_question(country: Country, pool: list[Country],
 def new_quiz(state: State) -> list[Question]:
     """Build a shuffled quiz from the chosen regions and flag count."""
     pool = build_pool(state.regions)
-    wrong_pool = list(COUNTRIES) if state.hard_mode else pool
+    wrong_pool = list(COUNTRIES) if state.mix_regions else pool
     total = len(pool) if state.flag_count == 0 else state.flag_count
     chosen = random.sample(pool, min(total, len(pool)))
     return [make_question(country, wrong_pool, state.num_choices)
@@ -345,6 +464,18 @@ def reset_game(state: State, quiz: list[Question]) -> None:
 def is_last_question(state: State) -> bool:
     """Return True if the current question is the final one."""
     return state.position >= len(state.quiz) - 1
+
+
+def answered_count(state: State) -> int:
+    """Return how many questions have been answered so far."""
+    if state.answered:
+        return state.position + 1
+    return state.position
+
+
+def is_perfect_score(state: State) -> bool:
+    """Return True if every question in the quiz was answered correctly."""
+    return len(state.quiz) > 0 and state.score == len(state.quiz)
 
 
 def colored(text: str, color: str) -> str:
@@ -369,9 +500,28 @@ def flag_source(image: str) -> str:
 
 
 def flag_image(image: str, height: int) -> Image:
-    """Return the flag image at a fixed height, so the page never jumps
-    around while images load (bordered through the site CSS)."""
-    return Image(flag_source(image), height=height)
+    """Return the flag at a fixed height with its width worked out from the
+    flag's own shape, so wide flags stay wide and square flags stay square
+    (never stretched or squashed). The fixed height also stops the page
+    from jumping around while images load."""
+    return Image(flag_source(image), style_height=f"{height}px",
+                 style_width="auto", style_max_width="100%",
+                 style_object_fit="contain")
+
+
+def key_hint(content: object, key: str, fill: bool = False) -> Div:
+    """Put a small black key label (like '1' or 'ENTER') on the top-left
+    corner of a button, to show which keyboard key also presses it.
+    With fill=True the box takes the full width (used for answer buttons)."""
+    badge = Span(key, style_position="absolute", style_top="-10px",
+                 style_left="-10px", style_background_color="black",
+                 style_color="white", style_font_size="11px",
+                 style_font_weight="bold", style_padding="1px 7px",
+                 style_border_radius="8px", style_line_height="18px",
+                 style_pointer_events="none", style_z_index="1")
+    display = "block" if fill else "inline-block"
+    return Div(content, badge, style_position="relative",
+               style_display=display)
 
 
 def expand_button() -> Button:
@@ -385,12 +535,14 @@ def expand_button() -> Button:
                   style_height="50px")
 
 
-def styled_button(text: str, route_fn: Callable, color: str = "white") -> Button:
-    """Return a bordered, rounded button with the given background."""
+def styled_button(text: str, route_fn: Callable, color: str = "white",
+                  **extra_style: str) -> Button:
+    """Return a bordered, rounded button with the given background.
+    Any extra style_... settings are added on top."""
     return Button(text, route_fn, style_border=BORDER,
                   style_border_radius="20px", style_background_color=color,
                   style_color="black", style_padding="10px 30px",
-                  style_font_size="20px")
+                  style_font_size="20px", **extra_style)
 
 
 def choice_button(text: str, route_fn: Callable, selected: bool,
@@ -456,9 +608,10 @@ def options_panel(state: State, show_expand: bool) -> Div:
     return panel(title, Text("Regions"), button_row(*region_buttons),
                  Text(f"Number of flags ({total} available)"),
                  button_row(*count_buttons),
-                 checkbox_row("hard_mode",
-                              "Hard mode: wrong answers from any region",
-                              state.hard_mode),
+                 checkbox_row("mix_regions",
+                              "Mix regions: wrong answers can come from "
+                              "any region",
+                              state.mix_regions),
                  Text("Answer choices"),
                  SelectBox("num_choices", CHOICE_COUNTS,
                            str(state.num_choices)))
@@ -515,21 +668,21 @@ def resume_game(state: State) -> Page:
 
 
 @route
-def open_options(state: State, hard_mode: bool,
+def open_options(state: State, mix_regions: bool,
                  num_choices: str) -> Page:
     """Open the full screen options page."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     state.fullscreen = True
     return options_page(state)
 
 
 @route
-def close_options(state: State, hard_mode: bool,
+def close_options(state: State, mix_regions: bool,
                   num_choices: str) -> Page:
     """Leave the full screen options page."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     state.fullscreen = False
     return home_page(state)
 
@@ -548,56 +701,56 @@ def toggle_region(state: State, region: str) -> Page:
 
 
 @route
-def toggle_africa(state: State, hard_mode: bool,
+def toggle_africa(state: State, mix_regions: bool,
                   num_choices: str) -> Page:
     """Tick or untick Africa."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return toggle_region(state, "Africa")
 
 
 @route
-def toggle_asia(state: State, hard_mode: bool,
+def toggle_asia(state: State, mix_regions: bool,
                 num_choices: str) -> Page:
     """Tick or untick Asia."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return toggle_region(state, "Asia")
 
 
 @route
-def toggle_europe(state: State, hard_mode: bool,
+def toggle_europe(state: State, mix_regions: bool,
                   num_choices: str) -> Page:
     """Tick or untick Europe."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return toggle_region(state, "Europe")
 
 
 @route
-def toggle_north_america(state: State, hard_mode: bool,
+def toggle_north_america(state: State, mix_regions: bool,
                          num_choices: str) -> Page:
     """Tick or untick North America."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return toggle_region(state, "North America")
 
 
 @route
-def toggle_south_america(state: State, hard_mode: bool,
+def toggle_south_america(state: State, mix_regions: bool,
                          num_choices: str) -> Page:
     """Tick or untick South America."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return toggle_region(state, "South America")
 
 
 @route
-def toggle_oceania(state: State, hard_mode: bool,
+def toggle_oceania(state: State, mix_regions: bool,
                    num_choices: str) -> Page:
     """Tick or untick Oceania."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return toggle_region(state, "Oceania")
 
 
@@ -609,48 +762,48 @@ def pick_count(state: State, amount: int) -> Page:
 
 
 @route
-def set_count_all(state: State, hard_mode: bool,
+def set_count_all(state: State, mix_regions: bool,
                   num_choices: str) -> Page:
     """Use every flag in the chosen regions."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return pick_count(state, 0)
 
 
 @route
-def set_count_100(state: State, hard_mode: bool,
+def set_count_100(state: State, mix_regions: bool,
                   num_choices: str) -> Page:
     """Use 100 flags."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return pick_count(state, 100)
 
 
 @route
-def set_count_50(state: State, hard_mode: bool,
+def set_count_50(state: State, mix_regions: bool,
                  num_choices: str) -> Page:
     """Use 50 flags."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return pick_count(state, 50)
 
 
 @route
-def set_count_10(state: State, hard_mode: bool,
+def set_count_10(state: State, mix_regions: bool,
                  num_choices: str) -> Page:
     """Use 10 flags."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     return pick_count(state, 10)
 
 
 # ------------------------------------------------------------- quiz routes
 @route
-def start_game(state: State, hard_mode: bool,
+def start_game(state: State, mix_regions: bool,
                num_choices: str) -> Page:
     """Build a quiz from the options and show the first question."""
     restore_progress(state)
-    apply_extras(state, hard_mode, num_choices)
+    apply_extras(state, mix_regions, num_choices)
     state.fullscreen = False
     reset_game(state, new_quiz(state))
     return question(state)
@@ -671,7 +824,7 @@ def study_missed(state: State) -> Page:
     if len(state.missed) == 0:
         return results(state)
     pool = build_pool(state.regions)
-    wrong_pool = list(COUNTRIES) if state.hard_mode else pool
+    wrong_pool = list(COUNTRIES) if state.mix_regions else pool
     redo = [make_question(find_country(missed.name), wrong_pool,
                           state.num_choices) for missed in state.missed]
     reset_game(state, redo)
@@ -679,16 +832,21 @@ def study_missed(state: State) -> Page:
 
 
 def answer_button(state: State, text: str, route_fn: Callable) -> Button:
-    """Make an answer button, green/red once the question is answered."""
+    """Make a full-width answer button, green/red once the question is
+    answered. The button that was picked does a quick 'pop'."""
     if not state.answered:
-        return styled_button(text, route_fn)
+        return styled_button(text, route_fn, style_width="100%")
     color = GREEN if text == state.quiz[state.position].name else RED
-    return styled_button(text, route_fn, color)
+    if text == state.picked:
+        return styled_button(text, route_fn, color, style_width="100%",
+                             style_animation=POP_ANIMATION)
+    return styled_button(text, route_fn, color, style_width="100%")
 
 
 @route
 def question(state: State) -> Page:
-    """Show the current flag and its answer choices."""
+    """Show the current flag and its answer choices.
+    Keys 1-4 pick an answer and Enter goes to the next question."""
     restore_progress(state)
     if len(state.quiz) == 0:
         return home_page(state)
@@ -696,19 +854,20 @@ def question(state: State) -> Page:
     total = len(state.quiz)
     top = Div(Text(f"Streak = {state.streak} 🔥"),
               Text(f"Question {state.position + 1} / {total}"),
-              Text(f"Score {state.score}/{total}"),
+              Text(f"Score {state.score}/{answered_count(state)}"),
               style_display="flex", style_justify_content="space-between")
     routes = [choose_0, choose_1, choose_2, choose_3]
-    buttons = []
-    for text, route_fn in zip(current.choices, routes):
-        buttons.append(answer_button(state, text, route_fn))
-    grid = Div(*buttons, style_display="grid",
+    cells = []
+    for number, (text, route_fn) in enumerate(zip(current.choices, routes)):
+        button = answer_button(state, text, route_fn)
+        cells.append(key_hint(button, str(number + 1), True))
+    grid = Div(*cells, style_display="grid",
                style_grid_template_columns="1fr 1fr", style_gap="20px",
                style_text_align="center")
     next_part = Span("")
     if state.answered:
         label = "RESULTS" if is_last_question(state) else "NEXT >>"
-        next_part = styled_button(label, next_question)
+        next_part = key_hint(styled_button(label, next_question), "ENTER")
     bottom = Div(styled_button("QUIT", quit_game), next_part,
                  style_display="flex", style_justify_content="space-between")
     flag = Div(flag_image(find_country(current.name).image, 200),
@@ -723,6 +882,8 @@ def record_answer(state: State, index_chosen: int) -> Page:
     if len(state.quiz) == 0 or state.answered:
         return question(state)
     current = state.quiz[state.position]
+    if index_chosen >= len(current.choices):  # e.g. pressed 4 with 3 choices
+        return question(state)
     state.picked = current.choices[index_chosen]
     state.answered = True
     if state.picked == current.name:
@@ -809,7 +970,8 @@ def missed_row(missed: Missed) -> Div:
 
 @route
 def results(state: State) -> Page:
-    """Final score page with buttons and the list of missed flags."""
+    """Final score page with buttons and the list of missed flags.
+    A perfect score also shows a message and launches confetti."""
     restore_progress(state)
     if len(state.quiz) == 0:
         return home_page(state)
@@ -819,10 +981,15 @@ def results(state: State) -> Page:
     buttons.append(styled_button("TRY AGAIN", try_again))
     heading = [Header("Final Score", 1),
                Header(f"{state.score}/{len(state.quiz)}", 2)]
+    if is_perfect_score(state):
+        heading.append(Header(colored("Perfect score! 🎉", GREEN), 3))
+        # Hidden marker: the page script sees it and launches confetti.
+        heading.append(RawHTML('<span id="mappy-confetti"></span>'))
     body = [Div(*heading, style_text_align="center"),
             Div(*buttons, style_display="flex", style_gap="30px",
-                style_justify_content="center"),
-            Header("Wrong answers", 3)]
+                style_justify_content="center")]
+    if len(state.missed) > 0:
+        body.append(Header("Wrong answers", 3))
     for missed in state.missed:
         body.append(missed_row(missed))
     save_progress(state)
@@ -871,9 +1038,26 @@ if assert_equal is not None:
     assert_equal(_test.flag_count, 0)
     assert_equal(apply_extras(_test, True, "3"), None)
     assert_equal(_test.num_choices, 3)
-    assert_equal(_test.hard_mode, True)
+    assert_equal(_test.mix_regions, True)
     assert_equal(find_country("Zambia").region, "Africa")
     assert_equal(count_available(["Oceania"], 50), False)
+
+    # Score counts only the questions answered so far.
+    assert_equal(answered_count(test_quiz_state()), 0)
+    _test = test_quiz_state()
+    _test.answered = True
+    assert_equal(answered_count(_test), 1)
+    _test.position = 1
+    assert_equal(answered_count(_test), 2)
+    _test.answered = False
+    assert_equal(answered_count(_test), 1)
+
+    # Perfect score check (used for the confetti).
+    assert_equal(is_perfect_score(test_state()), False)
+    assert_equal(is_perfect_score(test_quiz_state()), False)
+    _test = test_quiz_state()
+    _test.score = 2
+    assert_equal(is_perfect_score(_test), True)
 
     # Home, resume, and options routes.
     assert_equal(index(test_state()).state.fullscreen, False)
@@ -917,6 +1101,10 @@ if assert_equal is not None:
     assert_equal(choose_1(test_quiz_state()).state.score, 0)
     assert_equal(choose_2(test_quiz_state()).state.streak, 0)
     assert_equal(len(choose_3(test_quiz_state()).state.missed), 1)
+    # Pressing 4 when there are only 3 choices does nothing.
+    _test = test_quiz_state()
+    _test.quiz[0].choices = ["Zambia", "Ghana", "Kenya"]
+    assert_equal(choose_3(_test).state.answered, False)
     _test = test_quiz_state()
     _test.answered = True
     assert_equal(next_question(_test).state.position, 1)
@@ -927,9 +1115,10 @@ if assert_equal is not None:
     assert_equal(len(go_home(test_quiz_state()).state.quiz), 0)
     assert_equal(results(test_quiz_state()).state.position, 0)
 
-# Debug info is left ON while testing so any error message is visible.
-# Put hide_debug_information() back before you submit.
-# hide_debug_information()
+# The debug panel saves a copy of the whole quiz after every click, which
+# makes each click slower the longer you play. Keep it hidden for speed;
+# put a # in front of the next line when you need to debug something.
+hide_debug_information()
 # Checking files is optional and must never stop the quiz website.
 check_flags()
 start_server(new_state())
